@@ -16,7 +16,7 @@ An installation and management script for Xray-core and sing-box, with regular h
 *   **Multi-core Support:** Supports Xray-core and sing-box, either separately or in combination.
 *   **Multi-protocol Support:** Supports VLESS (TLS, Reality, XHTTP), VMess, Trojan, Hysteria2, Tuic, NaiveProxy, AnyTLS, and standalone SOCKS5 inbound.
 *   **TLS and Reality:** TLS protocols can use acme.sh for automatic certificate issuance and renewal; Reality supports deployment without a domain.
-*   **Easy Management:** Provides menus for users, ports, configurations, core versions, logs, and certificates, with QR codes and client node output.
+*   **Easy Management:** Provides menus for users, configurations, core versions, logs, and certificates, with QR codes and client node output.
 *   **Subscription Support:** Generates and manages subscription links, including remote subscription configuration.
 *   **Traffic Routing:** Provides WARP/WireGuard (IPv4/IPv6), IPv6, SOCKS5, DNS, VMess+WS, and SNI reverse-proxy routing.
 *   **Network Policy Management:** Supports Hysteria2 port hopping, domain blacklists, and BT/P2P download restrictions.

@@ -16,7 +16,7 @@
 *   **多核心支持:** 支持 Xray-core 和 sing-box，可按需安装单核心或组合使用.
 *   **多协议支持:** 支持 VLESS（TLS、Reality、XHTTP）、VMess、Trojan、Hysteria2、Tuic、NaiveProxy、AnyTLS，以及独立 SOCKS5 入站.
 *   **TLS 与 Reality:** TLS 协议可通过 acme.sh 自动申请和续订证书；Reality 支持无域名部署.
-*   **易于管理:** 提供菜单管理用户、端口、配置、核心版本、日志和证书，并支持二维码及客户端节点信息输出.
+*   **易于管理:** 提供菜单管理用户、配置、核心版本、日志和证书，并支持二维码及客户端节点信息输出.
 *   **订阅支持:** 生成和管理订阅链接，支持远程订阅配置.
 *   **分流管理:** 提供 WARP/WireGuard（IPv4/IPv6）、IPv6、SOCKS5、DNS、VMess+WS、SNI 反向代理等分流能力，可用于流媒体等场景.
 *   **网络策略管理:** 支持 Hysteria2 端口跳跃、域名黑名单和 BT/P2P 下载限制.
