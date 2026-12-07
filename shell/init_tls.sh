@@ -188,7 +188,7 @@ installTLS(){
         restoreNginxState
         return 1
     fi
-    if ! sudo ~/.acme.sh/acme.sh --issue -d "${domain}" --standalone -k ec-256 >/dev/null; then
+    if ! sudo ~/.acme.sh/acme.sh --issue -d "${domain}" --standalone -k ec-384 >/dev/null; then
         echoColor red "证书申请失败，请检查acme日志\n"
         restoreNginxState
         return 1
