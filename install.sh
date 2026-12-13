@@ -1111,6 +1111,14 @@ readSingBoxConfig() {
 
 # 读取上次安装的配置
 readLastInstallationConfig() {
+    # TLS setup can stop either service before the new configuration is built.
+    local runningCore
+    reinstallRunningCores=,
+    for runningCore in xray sing-box; do
+        if pgrep -f "^/etc/v2ray-agent/$runningCore/$runningCore([[:space:]]|$)" >/dev/null; then
+            reinstallRunningCores+="$runningCore,"
+        fi
+    done
     if [[ -n "${configPath}" ]]; then
         read -r -p "读取到上次安装的配置，是否使用 ？[y/n]:" lastInstallationConfigStatus
         if [[ "${lastInstallationConfigStatus}" == "y" ]]; then
@@ -1417,6 +1425,91 @@ cleanUp() {
         rm -rf /etc/v2ray-agent/sing-box/conf/config/* >/dev/null 2>&1
     fi
 }
+
+# Full installs only. Protocol additions keep existing routing and services.
+reinstallCoreConfig() (
+    local core=$1 mode=$2 step=$3 nginxMode=$4 root=/etc/v2ray-agent
+    local oldCore=xray oldHandler=handleXray handler=handleSingBox cleanup=xrayDel
+    local oldHyPort=${xrayHysteria2Port:-${singBoxHysteria2Port}} oldTuicPort=${singBoxTuicPort}
+    local httpUpgrade="${nginxConfigPath:?}sing_box_VMess_HTTPUpgrade.conf"
+    local files=("$root/socks5/routes.json" "$httpUpgrade")
+    case "$core" in
+    xray)
+        oldCore=sing-box oldHandler=handleSingBox handler=handleXray cleanup=singBoxDel
+        files+=("$root/xray/conf" "$root/xray/routing-policy.json" "$root/xray/hysteria2_network.json")
+        ;;
+    sing-box) files+=("$root/sing-box/conf/config" "$root/sing-box/conf/config.json") ;;
+    *) return 1 ;;
+    esac
+
+    local backup index path oldRunning=false targetRunning=false
+    backup=$(mktemp -d "$root/.reinstall.XXXXXX") || return 1
+    for index in "${!files[@]}"; do
+        path=${files[index]}
+        if [[ -e "$path" || -L "$path" ]]; then
+            cp -a "$path" "$backup/$index" || { rm -rf "$backup"; return 1; }
+        fi
+    done
+    if [[ "$reinstallRunningCores" == *,"$oldCore",* ]] || pgrep -f "^$root/$oldCore/$oldCore([[:space:]]|$)" >/dev/null; then
+        oldRunning=true
+    fi
+    if [[ "$reinstallRunningCores" == *,"$core",* ]] || pgrep -f "^$root/$core/$core([[:space:]]|$)" >/dev/null; then
+        targetRunning=true
+    fi
+
+    restoreReinstallConfig() {
+        trap - EXIT HUP INT TERM
+        local failed=false
+        "$handler" stop transaction || failed=true
+        for index in "${!files[@]}"; do
+            path=${files[index]}
+            if [[ -e "$path" || -L "$path" ]]; then
+                mv "$path" "$backup/failed-$index" || { failed=true; continue; }
+            fi
+            if [[ -e "$backup/$index" || -L "$backup/$index" ]]; then
+                cp -a "$backup/$index" "$path" || failed=true
+            fi
+        done
+        if [[ "$failed" == false ]]; then
+            if [[ "$targetRunning" == true ]]; then "$handler" start transaction staged || failed=true; fi
+            if [[ "$oldRunning" == true ]]; then "$oldHandler" start transaction staged || failed=true; fi
+        fi
+        if [[ "$failed" == true ]]; then
+            echoContent red "$(socks5OutboundText '恢复失败，配置备份保留在' 'Recovery failed. Configuration backup saved in') $backup"
+        else
+            rm -rf "$backup"
+        fi
+        exit 1
+    }
+    trap restoreReinstallConfig EXIT
+    trap 'exit 1' HUP INT TERM
+    if [[ "$oldRunning" == true ]]; then "$oldHandler" stop transaction || return 1; fi
+    "$handler" stop transaction || return 1
+    if [[ "$core" == xray || ( "$mode" != all && "$selectCustomInstallType" != *,11,* ) ]]; then
+        rm -f "$httpUpgrade" || return 1
+    fi
+    if [[ "$core" == xray ]]; then
+        initXrayConfig "$mode" "$step" || return 1
+        # The routing transaction already tested and published the complete confdir.
+        handleXray start transaction staged || return 1
+    else
+        initSingBoxConfig "$mode" "$step" || return 1
+        handleSingBox start transaction || return 1
+    fi
+    if [[ "$nginxMode" == start ]]; then handleNginx start || return 1; fi
+    pgrep -f "^$root/$core/$core([[:space:]]|$)" >/dev/null || return 1
+
+    # Only retire the previous service once the new installation is live.
+    trap - EXIT HUP INT TERM
+    rm -rf "$backup" || return 1
+    cleanUp "$cleanup" || return 1
+    if [[ ! -f "$root/$core/conf/06_hysteria2_inbounds.json" && ! -f "$root/$core/conf/config/06_hysteria2_inbounds.json" ]]; then
+        deletePortHoppingRules hysteria2 '' '' "$oldHyPort" || return 1
+    fi
+    if [[ "$core" != sing-box || ! -f "$root/sing-box/conf/config/09_tuic_inbounds.json" ]]; then
+        deletePortHoppingRules tuic '' '' "$oldTuicPort" || return 1
+    fi
+)
 initVar "$1"
 checkSystem
 checkCPUVendor
@@ -4818,16 +4911,8 @@ EOF
 
     [[ -f "${configPath}z_direct_outbound.json" ]] || addXrayOutbound "z_direct_outbound"
     # dns
-    if [[ ! -f "/etc/v2ray-agent/xray/conf/11_dns.json" ]]; then
-        cat <<EOF >/etc/v2ray-agent/xray/conf/11_dns.json
-{
-    "dns": {
-        "servers": [
-          "localhost"
-        ]
-  }
-}
-EOF
+    if [[ -n "${3:-}" && ! -f "${configPath}11_dns.json" ]]; then
+        printf '%s\n' '{"dns":{"servers":["localhost"]}}' >"${configPath}11_dns.json" || return 1
     fi
     # routing
     # VLESS_TCP_TLS_Vision
@@ -5201,9 +5286,12 @@ EOF
     fi
     installSniffing
     addXrayOutbound blackhole_out || return 1
-    if [[ -z "${3:-}" || ! -f "${configPath}09_routing.json" ]]; then
+    if [[ -z "${3:-}" ]]; then
         xrayRoutingApply reset false || return 1
     else
+        if [[ ! -f "${configPath}09_routing.json" ]]; then
+            initXrayRoutingRules "${configPath}09_routing.json" || return 1
+        fi
         xrayRoutingApply keep false || return 1
     fi
 }
@@ -5691,21 +5779,78 @@ EOF
     fi
 
     if [[ -z "$3" ]]; then
-        removeSingBoxConfig global_routing || return 1
-        removeSingBoxConfig wireguard_endpoints_IPv4_route
-        removeSingBoxConfig wireguard_endpoints_IPv6_route
-        removeSingBoxConfig wireguard_endpoints_IPv4
-        removeSingBoxConfig wireguard_endpoints_IPv6
+        # A missing or broken merged config can leave readInstallType without a path.
+        local singBoxConfigPath="${singBoxConfigPath:-/etc/v2ray-agent/sing-box/conf/config/}"
+        # The merge step also reads the shared SOCKS5 routing manifest.
+        socks5OutboundPaths
+        if [[ -f "$s5State/routes.json" ]]; then
+            clearSocks5Routing "$s5State" sing-box || return 1
+        fi
 
-        removeSingBoxConfig IPv4_out
-        removeSingBoxConfig IPv6_out
-        removeSingBoxConfig IPv6_route
-        removeSingBoxConfig block
-        removeSingBoxConfig cn_block_outbound
-        removeSingBoxConfig cn_block_route
-        removeSingBoxConfig 01_direct_outbound
-        removeSingBoxConfig block_domain_outbound
-        removeSingBoxConfig dns
+        removeSingBoxConfig global_routing || return 1
+        removeSingBoxConfig zz_socks5_routes || return 1
+        removeSingBoxConfig zz_socks5_outbounds_tail || return 1
+        removeSingBoxConfig hysteria2 || return 1
+
+        # Match only the old setStrategyRouting template, including its filename.
+        local strategyFile strategyTag
+        for strategyFile in "${singBoxConfigPath}"strategy_*.json; do
+            [[ -f "$strategyFile" ]] || continue
+            strategyTag=${strategyFile##*/}
+            if jq -e --arg name "$strategyTag" '
+                .route.rules[0] as $r |
+                . == {route:{rules:[{inbound:$r.inbound,action:"resolve",strategy:$r.strategy}]}} and
+                $name == ("strategy_"+$r.strategy+"_"+$r.inbound+".json")' "$strategyFile" >/dev/null; then
+                removeSingBoxConfig "${strategyTag%.json}" || return 1
+            fi
+        done
+
+        removeSingBoxConfig wireguard_endpoints_IPv4_route || return 1
+        removeSingBoxConfig wireguard_endpoints_IPv6_route || return 1
+        removeSingBoxConfig wireguard_endpoints_IPv4 || return 1
+        removeSingBoxConfig wireguard_endpoints_IPv6 || return 1
+        removeSingBoxConfig wireguard_outbound || return 1
+        removeSingBoxConfig wireguard_out_IPv4 || return 1
+        removeSingBoxConfig wireguard_out_IPv6 || return 1
+        removeSingBoxConfig IPv4_route || return 1
+        removeSingBoxConfig IPv6_route || return 1
+        removeSingBoxConfig IPv4_out || return 1
+        removeSingBoxConfig IPv6_out || return 1
+
+        removeSingBoxConfig cn_01_google_play_route || return 1
+        removeSingBoxConfig 00_allow_domain_route || return 1
+        removeSingBoxConfig cn_block_route || return 1
+        removeSingBoxConfig cn_block_ip_route || return 1
+        removeSingBoxConfig block_domain_route || return 1
+        removeSingBoxConfig block_ip_route || return 1
+
+        # Interrupted addSingBoxRouteRule writes are also included in the merge.
+        removeSingBoxConfig 00_allow_domain_route_tmp || return 1
+        removeSingBoxConfig cn_block_route_tmp || return 1
+        removeSingBoxConfig block_domain_route_tmp || return 1
+        removeSingBoxConfig IPv6_route_tmp || return 1
+        removeSingBoxConfig wireguard_endpoints_IPv4_route_tmp || return 1
+        removeSingBoxConfig wireguard_endpoints_IPv6_route_tmp || return 1
+
+        removeSingBoxConfig cn_block_outbound || return 1
+        removeSingBoxConfig block_domain_outbound || return 1
+        removeSingBoxConfig block_ip_outbound || return 1
+        removeSingBoxConfig block || return 1
+        removeSingBoxConfig dns || return 1
+
+        # The standalone SOCKS5 inbound still needs its access rules and direct outbound.
+        if [[ ! -f "${singBoxConfigPath}20_socks5_inbounds.json" ]]; then
+            removeSingBoxConfig 00_socks5_guard || return 1
+            removeSingBoxConfig 00_socks5_dns || return 1
+            removeSingBoxConfig 00_socks5_http || return 1
+            removeSingBoxConfig 00_socks5_base || return 1
+        fi
+        if [[ ! -f "${singBoxConfigPath}00_socks5_guard.json" ]]; then
+            removeSingBoxConfig 01_direct_outbound || return 1
+        elif [[ ! -f "${singBoxConfigPath}01_direct_outbound.json" ]] &&
+            jq -es 'all(.[] | .outbounds[]?; .tag != "01_direct_outbound")' "${singBoxConfigPath}"*.json >/dev/null; then
+            addSingBoxOutbound 01_direct_outbound || return 1
+        fi
     fi
 
     setSniffRouting
@@ -9290,6 +9435,9 @@ xrayRoutingApply() (
     keep) ;;
     reset)
         rm -f "$work/xray-policy.json" "$work/xr/"{IPv4_out,IPv6_out,wireguard_out_IPv4,wireguard_out_IPv6}.json || return 1
+        rm -f "$work/xr/"{blackhole_ip_out,allow_domain_direct_outbound,VMess-out,vmess-out}.json || return 1
+        rm -f "$work/xr/"{02_trojan_TCP_inbounds,06_VLESS_gRPC_inbounds,08_VLESS_vision_gRPC_inbounds}.json || return 1
+        printf '%s\n' '{"dns":{"servers":["localhost"]}}' >"$work/xr/11_dns.json" || return 1
         xrayRoutingInitPolicy "$work/xray-policy.json" || return 1
         initXrayRoutingRules "$work/xr/09_routing.json" || return 1
         ;;
@@ -11453,16 +11601,11 @@ customSingBoxInstall() {
             handleNginx stop || return 1
         fi
 
-        removeCoreService xray || return 1
         installSingBox 4 || return 1
         installSingBoxService 5 || return 1
-        initSingBoxConfig custom 6 || return 1
-        cleanUp xrayDel || return 1
-        installCronTLS 7
-        handleSingBox stop
-        handleSingBox start
         handleNginx stop || return 1
-        handleNginx start || return 1
+        reinstallCoreConfig sing-box custom 6 start || return 1
+        installCronTLS 7
         # 生成账号
         checkGFWStatue 8
         showAccounts 9
@@ -11480,17 +11623,12 @@ installXrayReality() {
     totalProgress=6
     installTools 1 || return 1
 
-    cleanUp singBoxDel || return 1
-
-    handleNginx stop
+    handleNginx stop || return 1
 
     # 安装Xray
     installXray 2 false || return 1
     installXrayService 3 || return 1
-    initXrayConfig custom 4 || return 1
-
-    handleXray stop
-    handleXray start
+    reinstallCoreConfig xray custom 4 skip || return 1
     # 生成账号
     checkGFWStatue 5
     showAccounts 6
@@ -11504,13 +11642,10 @@ installSingBoxReality() {
     totalProgress=6
     installTools 1 || return 1
 
-    cleanUp xrayDel || return 1
-
     installSingBox 2 || return 1
     installSingBoxService 3 || return 1
-    initSingBoxConfig custom 4 || return 1
-    handleSingBox stop
-    handleSingBox start
+    handleNginx stop || return 1
+    reinstallCoreConfig sing-box custom 4 skip || return 1
     # 生成账号
     checkGFWStatue 5
     showAccounts 6
@@ -11577,29 +11712,19 @@ customXrayInstall() {
         else
             nginxBlog 6
         fi
+        local nginxMode=skip
         if xraySelectionNeedsNginx "${selectCustomInstallType}"; then
             updateRedirectNginxConf
-            handleNginx start || return 1
+            nginxMode=start
         fi
 
         # 安装Xray
-        if ! [[ "${selectCustomInstallType}" == *,6,* && -f /etc/v2ray-agent/sing-box/conf/config.json ]]; then
-            removeCoreService sing-box || return 1
-        fi
         installXray 7 false || return 1
         installXrayService 8 || return 1
-        # A custom installation is a replacement: remove protocol fragments
-        # that are not part of the new selection.
-        initXrayConfig custom 9 || return 1
-        if ! [[ "${selectCustomInstallType}" == *,6,* && -f /etc/v2ray-agent/sing-box/conf/config.json ]]; then
-            cleanUp singBoxDel || return 1
-        fi
+        reinstallCoreConfig xray custom 9 "$nginxMode" || return 1
         if xraySelectionNeedsCertificate "${selectCustomInstallType}"; then
             installCronTLS 10
         fi
-
-        handleXray stop
-        handleXray start
         # 生成账号
         checkGFWStatue 11
         showAccounts 12
@@ -11667,12 +11792,8 @@ xrayCoreInstall() {
     randomPathFunction 5
 
     # 安装Xray
-    removeCoreService sing-box || return 1
     installXray 6 false || return 1
     installXrayService 7 || return 1
-    initXrayConfig all 8 || return 1
-    cleanUp singBoxDel || return 1
-    installCronTLS 9
     if [[ -n "${btDomain}" ]]; then
         echoContent skyBlue "\n进度  11/${totalProgress} : 检测到宝塔面板/1Panel，跳过伪装网站"
     else
@@ -11680,11 +11801,8 @@ xrayCoreInstall() {
     fi
     updateRedirectNginxConf
 
-    handleXray stop
-    sleep 2
-    handleXray start
-
-    handleNginx start || return 1
+    reinstallCoreConfig xray all 8 start || return 1
+    installCronTLS 9
     # 生成账号
     checkGFWStatue 11
     showAccounts 12
@@ -11712,18 +11830,10 @@ singBoxInstall() {
 
     handleNginx stop || return 1
 
-    removeCoreService xray || return 1
     installSingBox 5 || return 1
     installSingBoxService 6 || return 1
-    initSingBoxConfig all 7 || return 1
-
-    cleanUp xrayDel || return 1
+    reinstallCoreConfig sing-box all 7 start || return 1
     installCronTLS 8
-
-    handleSingBox stop
-    handleSingBox start
-    handleNginx stop || return 1
-    handleNginx start || return 1
     # 生成账号
     showAccounts 9
 }
@@ -13236,7 +13346,7 @@ menu() {
     cd "$HOME" || exit
     echoContent red "\n=============================================================="
     echoContent green "作者：mack-a"
-    echoContent green "当前版本：v3.5.45"
+    echoContent green "当前版本：v3.6.1"
     echoContent green "Github：https://github.com/mack-a/v2ray-agent"
     echoContent green "描述：八合一共存脚本\c"
     showInstallStatus
