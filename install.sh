@@ -12289,15 +12289,15 @@ rule-providers:
 rules:
   - RULE-SET,YouTube,YouTube,no-resolve
   - RULE-SET,Google,Google,no-resolve
-  - RULE-SET,GitHub,GitHub
+  - RULE-SET,GitHub,GitHub,no-resolve
   - RULE-SET,telegramcidr,Telegram,no-resolve
   - RULE-SET,Spotify,Spotify,no-resolve
-  - RULE-SET,Netflix,Netflix
-  - RULE-SET,HBO,HBO
-  - RULE-SET,Bing,Bing
-  - RULE-SET,OpenAI,OpenAI
-  - RULE-SET,ClaudeAI,ClaudeAI
-  - RULE-SET,Disney,Disney
+  - RULE-SET,Netflix,Netflix,no-resolve
+  - RULE-SET,HBO,HBO,no-resolve
+  - RULE-SET,Bing,Bing,no-resolve
+  - RULE-SET,OpenAI,OpenAI,no-resolve
+  - RULE-SET,ClaudeAI,ClaudeAI,no-resolve
+  - RULE-SET,Disney,Disney,no-resolve
   - RULE-SET,proxy,全球代理
   - RULE-SET,gfw,全球代理
   - RULE-SET,applications,本地直连
@@ -13063,7 +13063,7 @@ menu() {
     cd "$HOME" || exit
     echoContent red "\n=============================================================="
     echoContent green "作者：mack-a"
-    echoContent green "当前版本：v3.6.2"
+    echoContent green "当前版本：v3.6.3"
     echoContent green "Github：https://github.com/mack-a/v2ray-agent"
     echoContent green "描述：八合一共存脚本\c"
     showInstallStatus
