@@ -405,6 +405,22 @@ proxy-providers:
       url: https://cp.cloudflare.com/generate_204
       interval: 300
 
+rule-providers:
+  OneDrive:
+    type: http
+    behavior: domain
+    format: mrs
+    url: https://fastly.jsdelivr.net/gh/MetaCubeX/meta-rules-dat@meta/geo/geosite/onedrive.mrs
+    path: ./ruleset/onedrive.mrs
+    interval: 86400
+  SharePoint:
+    type: http
+    behavior: domain
+    format: mrs
+    url: https://fastly.jsdelivr.net/gh/MetaCubeX/meta-rules-dat@meta/geo/geosite/sharepoint.mrs
+    path: ./ruleset/sharepoint.mrs
+    interval: 86400
+
 proxy-groups:
   - name: 手动切换
     type: select
@@ -426,6 +442,20 @@ proxy-groups:
     proxies:
       - 手动切换
       - 自动选择
+  - name: OneDrive
+    type: select
+    use:
+      - ${providerName}
+    proxies:
+      - DIRECT
+      - 全球代理
+  - name: 微软协作
+    type: select
+    use:
+      - ${providerName}
+    proxies:
+      - DIRECT
+      - 全球代理
   - name: 漏网之鱼
     type: select
     use:
@@ -437,6 +467,8 @@ proxy-groups:
       - 自动选择
 
 rules:
+  - RULE-SET,OneDrive,OneDrive
+  - RULE-SET,SharePoint,微软协作
   - GEOIP,LAN,DIRECT,no-resolve
   - GEOSITE,private,DIRECT
   - GEOSITE,cn,DIRECT
@@ -1615,7 +1647,7 @@ promptExistingInstallAction() {
 
     echoContent "skyBlue" ""
     echoContent green "作者：mack-a"
-    echoContent green "当前版本：v0.0.1"
+    echoContent green "当前版本：v0.0.2"
     echoContent green "Github：https://github.com/mack-a/v2ray-agent"
     echoContent green "描述：八合一docker版"
     if [[ ${hasConfig} -ne 0 && ${hasContainer} -ne 0 ]]; then
